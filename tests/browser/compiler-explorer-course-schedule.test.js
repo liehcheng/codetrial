@@ -31,6 +31,52 @@ const solve =
     return after.every((_, course) => visit(course, new Set()));
   };
 
+const inOrder = (_, requirements) =>
+  requirements.every(([course, prerequisite]) => course > prerequisite);
+
+const prerequisiteCounts = (moduleCount, requirements) => {
+  const indegree = Array(moduleCount).fill(0);
+  for (const [course] of requirements) indegree[course]++;
+  return indegree;
+};
+
+const singlePass = (moduleCount, requirements) => {
+  const indegree = prerequisiteCounts(moduleCount, requirements);
+  for (const [course, prerequisite] of requirements) {
+    if (indegree[prerequisite] === 0) indegree[course]--;
+  }
+  return indegree.every((count) => count === 0);
+};
+
+const kahn =
+  (options = {}) =>
+  (moduleCount, requirements) => {
+    const indegree = prerequisiteCounts(moduleCount, requirements);
+    const after = Array.from({ length: moduleCount }, () => []);
+    for (const [course, prerequisite] of requirements) {
+      after[prerequisite].push(course);
+    }
+    const firstRoot = indegree.indexOf(0);
+    const ready = [...indegree.keys()].filter((c) => {
+      if (indegree[c] === 0 && after[c].length === 0) return true;
+      if (options.seedZero) return c === 0;
+      if (options.firstRootOnly) return c === firstRoot;
+      return indegree[c] === 0;
+    });
+    let completed = 0;
+    while (ready.length) {
+      const course = ready.pop();
+      completed++;
+      for (const next of after[course]) {
+        indegree[next]--;
+        if (indegree[next] === 0) ready.push(next);
+      }
+    }
+    return options.allowOneUnfinished
+      ? completed >= moduleCount - 1
+      : completed === moduleCount;
+  };
+
 test("course-schedule accepts DFS from every module with a path set", () => {
   assertSolves(
     "course-schedule",
@@ -39,31 +85,62 @@ test("course-schedule accepts DFS from every module with a path set", () => {
   );
 });
 
+test("course-schedule accepts Kahn traversal from all roots", () => {
+  assertSolves(
+    "course-schedule",
+    kahn(),
+    (label) => `Kahn traversal must pass "${label}"`,
+  );
+});
+
+const separateCycle = "cycle in a separate group of modules";
+const diamond = "paths converge without a cycle";
+const zeroAfterOne = "module 0 follows module 1";
+
 for (const [name, solver, ...labels] of [
-  [
-    "DFS from module 0 alone",
-    solve({ onlyZero: true }),
-    "cycle in a separate group of modules",
-  ],
+  ["DFS from module 0 alone", solve({ onlyZero: true }), separateCycle],
   [
     "DFS that keeps finished modules on the path",
     solve({ keepFinished: true }),
-    "paths converge without a cycle",
+    diamond,
   ],
   [
     "DFS that follows only the first outgoing edge",
     solve({ firstOutgoingOnly: true }),
-    "cycle in a separate group of modules",
+    separateCycle,
   ],
   [
     "DFS that keeps only the last outgoing edge",
     solve({ lastOutgoingOnly: true }),
-    "cycle in a separate group of modules",
+    separateCycle,
   ],
   [
     "DFS that keeps only the last prerequisite",
     solve({ lastPrerequisiteOnly: true }),
-    "cycle in a separate group of modules",
+    separateCycle,
+  ],
+  [
+    "assuming module numbers give a valid order",
+    inOrder,
+    diamond,
+    zeroAfterOne,
+  ],
+  ["Kahn traversal that scans requirements only once", singlePass, diamond],
+  [
+    "Kahn traversal that allows one unfinished module",
+    kahn({ allowOneUnfinished: true }),
+    "module requires itself",
+  ],
+  [
+    "Kahn traversal seeded with module 0 and isolated modules",
+    kahn({ seedZero: true }),
+    diamond,
+    zeroAfterOne,
+  ],
+  [
+    "Kahn traversal seeded with only the first root and isolated modules",
+    kahn({ firstRootOnly: true }),
+    diamond,
   ],
 ]) {
   test(`course-schedule rejects ${name}`, () => {

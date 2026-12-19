@@ -919,6 +919,8 @@ fn static_problem_bank_and_judges_cover_each_problem() {
         ("course-schedule", "long loop"),
         ("course-schedule", "cycle in a separate group of modules"),
         ("course-schedule", "paths converge without a cycle"),
+        ("course-schedule", "module requires itself"),
+        ("course-schedule", "module 0 follows module 1"),
         ("course-schedule-ii", "branching dependencies"),
         ("snakes-and-ladders", "unreachable trap"),
         ("snakes-and-ladders", "portal lands on another portal"),
