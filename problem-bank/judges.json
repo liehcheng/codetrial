@@ -11917,6 +11917,27 @@
         "expected": true
       },
       {
+        "label": "chain beside a two-module cycle",
+        "input": [
+          4,
+          [
+            [
+              1,
+              0
+            ],
+            [
+              3,
+              2
+            ],
+            [
+              2,
+              3
+            ]
+          ]
+        ],
+        "expected": false
+      },
+      {
         "label": "module requires itself",
         "input": [
           1,
@@ -11941,6 +11962,27 @@
           ]
         ],
         "expected": true
+      },
+      {
+        "label": "loop between the last two modules",
+        "input": [
+          5,
+          [
+            [
+              0,
+              3
+            ],
+            [
+              4,
+              3
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        ],
+        "expected": false
       }
     ],
     "paramNames": [

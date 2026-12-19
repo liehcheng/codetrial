@@ -16,19 +16,31 @@ const solve =
       after[prerequisite].push(course);
     }
 
+    const done = options.breakOnFinished ? new Set() : null;
     function visit(course, path) {
+      if (done?.has(course)) return true;
       if (path.has(course)) return false;
       path.add(course);
       for (const next of after[course]) {
+        if (done?.has(next)) break;
         if (!visit(next, path)) return false;
         if (options.firstOutgoingOnly) break;
       }
+      done?.add(course);
       if (!options.keepFinished) path.delete(course);
       return true;
     }
 
     if (options.onlyZero) return visit(0, new Set());
-    return after.every((_, course) => visit(course, new Set()));
+    if (options.rootsOnly) {
+      const dependent = new Set(requirements.map(([course]) => course));
+      const roots = [...after.keys()].filter((c) => !dependent.has(c));
+      return roots.length > 0 && roots.every((root) => visit(root, new Set()));
+    }
+    const starts = options.requirementBound
+      ? after.slice(0, requirements.length)
+      : after;
+    return starts.every((_, course) => visit(course, new Set()));
   };
 
 const inOrder = (_, requirements) =>
@@ -96,9 +108,33 @@ test("course-schedule accepts Kahn traversal from all roots", () => {
 const separateCycle = "cycle in a separate group of modules";
 const diamond = "paths converge without a cycle";
 const zeroAfterOne = "module 0 follows module 1";
+const chainAndCycle = "chain beside a two-module cycle";
+const lastPairLoop = "loop between the last two modules";
 
 for (const [name, solver, ...labels] of [
-  ["DFS from module 0 alone", solve({ onlyZero: true }), separateCycle],
+  [
+    "DFS from module 0 alone",
+    solve({ onlyZero: true }),
+    separateCycle,
+    chainAndCycle,
+    lastPairLoop,
+  ],
+  [
+    "DFS from roots only",
+    solve({ rootsOnly: true }),
+    chainAndCycle,
+    lastPairLoop,
+  ],
+  [
+    "DFS bounded by the number of requirements",
+    solve({ requirementBound: true }),
+    lastPairLoop,
+  ],
+  [
+    "DFS that stops at a finished neighbor",
+    solve({ breakOnFinished: true }),
+    lastPairLoop,
+  ],
   [
     "DFS that keeps finished modules on the path",
     solve({ keepFinished: true }),
@@ -108,6 +144,7 @@ for (const [name, solver, ...labels] of [
     "DFS that follows only the first outgoing edge",
     solve({ firstOutgoingOnly: true }),
     separateCycle,
+    lastPairLoop,
   ],
   [
     "DFS that keeps only the last outgoing edge",
