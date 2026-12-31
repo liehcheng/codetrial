@@ -1,6 +1,8 @@
 //! An operator's retry of a failed delivery, and what the worker keeps of it
 //! when the database does not answer.
 
+use std::sync::Arc;
+
 use codetrial::recording::{
     Clock, DELIVERY_BACKOFF_SECONDS, DELIVERY_CLAIM_SECONDS, DeliveryOutcome, RecordingState,
     enqueue_delivery, reopen_delivery, run_delivery_queue, sweep_recordings,
@@ -13,18 +15,30 @@ use crate::lifecycle::{harness, state_of};
 async fn retry_on_each_side_of_operator_deletion() {
     let (scratch, accounts, _, clock, mut recorder) = harness("reopen-expired");
     let recording = transferring(&accounts, &recorder).await;
-    let delivery = std::sync::Arc::new(FakeDelivery::default());
+    let delivery = Arc::new(FakeDelivery::default());
     *delivery.refuse_share.lock().unwrap() = true;
     enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
     exhaust(&accounts, &recorder, &delivery, &clock).await;
-    recorder.delivery = Some(delivery);
+    recorder.delivery = Some(Arc::<FakeDelivery>::clone(&delivery));
 
-    let reopen = || reopen_delivery(&accounts, clock.as_ref(), &recording.id).unwrap();
     scratch.batch("UPDATE recordings SET expires_at = 1000, deleted_by = 'operator'");
-    assert!(reopen().is_none());
+    assert!(
+        reopen_delivery(&accounts, clock.as_ref(), &recording.id)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
     assert_eq!(sweep_recordings(&accounts, &recorder).await.deleted, 1);
-    assert!(reopen().is_none());
+
+    let before = delivery.calls();
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    run_delivery_queue(&accounts, &recorder, delivery.as_ref()).await;
+    let queued: i64 = scratch.cell(
+        "SELECT COUNT(*) FROM delivery_queue WHERE recording_id = ?1",
+        [&recording.id],
+    );
+    assert_eq!(queued, 0);
+    assert_eq!(delivery.calls(), before);
     assert_eq!(state_of(&accounts, &recording.id), RecordingState::Deleted);
 }
 

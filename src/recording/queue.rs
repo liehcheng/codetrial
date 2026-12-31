@@ -369,7 +369,12 @@ async fn reopen_if_asked(
     recorder: &Recorder,
     recording: Recording,
 ) -> ControlFlow<(), Recording> {
-    if recording.state != RecordingState::Failed {
+    // The sweeper can leave a tombstone before the operator queues the retry.
+    // It still records who expired the delivery.
+    if !matches!(
+        recording.state,
+        RecordingState::Failed | RecordingState::Deleted
+    ) {
         return ControlFlow::Continue(recording);
     }
     let reopened = {
