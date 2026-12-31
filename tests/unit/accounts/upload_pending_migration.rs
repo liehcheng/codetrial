@@ -86,6 +86,33 @@ fn an_existing_recording_keeps_its_file_and_owes_no_upload() {
         .unwrap();
 }
 
+#[test]
+fn an_old_cleanup_failure_does_not_imply_a_failed_delivery() {
+    let path = crate::scratch::Scratch::new("cleanup-failure-upgrade");
+    initialize_account_database(&path).unwrap();
+    super::migration_tests::rewind_to(&path, 18);
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        seed_existing_recording(&connection, "cleanup_failed").unwrap();
+        connection
+            .execute(
+                "UPDATE recordings SET error = 'cleanup_failed', deleted_by = 'operator'",
+                [],
+            )
+            .unwrap();
+    }
+    initialize_account_database(&path).unwrap();
+    let flag: bool = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT drive_failed_before_cleanup FROM recordings",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!flag);
+}
+
 /// A version 17 database can hold an in-flight delivery that already recorded
 /// `drive_permission_id`, and delivered rows whose `expires_at` is their
 /// retention deadline. Version 18 adds `drive_permission_expires_at` as NULL to

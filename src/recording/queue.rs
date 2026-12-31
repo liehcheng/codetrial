@@ -362,18 +362,17 @@ async fn deliver_claimed(
 /// because "failed for this one reason" is not a state the table has and giving
 /// it one would make every other failure re-openable too.
 ///
-/// A reopening the database fails to write is a `Break`, not a refusal: the
-/// row is still `failed`, and releasing its claim would delete the retry.
+/// A database error breaks the pass. Releasing the claim would delete the
+/// retry before the worker could determine its outcome.
 async fn reopen_if_asked(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,
     recording: Recording,
 ) -> ControlFlow<(), Recording> {
-    // The sweeper can leave a tombstone before the operator queues the retry.
-    // It still records who expired the delivery.
+    // The operator can retry after a partial deletion or a tombstone.
     if !matches!(
         recording.state,
-        RecordingState::Failed | RecordingState::Deleted
+        RecordingState::Failed | RecordingState::CleanupFailed | RecordingState::Deleted
     ) {
         return ControlFlow::Continue(recording);
     }
@@ -522,14 +521,16 @@ pub fn reopen_delivery(
             (recording_id, clock.now()),
         )?;
         if moved == 0 {
-            // The sweeper changes failed to deleted but keeps the failure and
-            // who requested deletion on the tombstone.
+            // A failed sweep replaces the delivery error with its own. The
+            // tombstone keeps the flag even after a later sweep succeeds.
             let expired: bool = connection.query_row(
                 "SELECT EXISTS (
                     SELECT 1 FROM recordings
-                    WHERE id = ?1 AND error = ?2 AND deleted_by = 'operator'
-                      AND ((state = 'failed' AND expires_at IS NOT NULL)
-                           OR state = 'deleted')
+                    WHERE id = ?1 AND deleted_by = 'operator'
+                      AND ((state = 'failed' AND expires_at IS NOT NULL AND error = ?2)
+                           OR (state = 'deleted' AND error = ?2)
+                           OR (state IN ('cleanup_failed', 'deleted')
+                               AND drive_failed_before_cleanup = 1))
                 )",
                 (recording_id, Failure::Drive.as_str()),
                 |row| row.get(0),

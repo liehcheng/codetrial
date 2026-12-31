@@ -13,7 +13,16 @@ use crate::lifecycle::{harness, state_of};
 
 #[tokio::test]
 async fn retry_on_each_side_of_operator_deletion() {
-    let (scratch, accounts, _, clock, mut recorder) = harness("reopen-expired");
+    retry_operator_expiry("reopen-expired", false).await;
+}
+
+#[tokio::test]
+async fn retry_after_a_failed_sweep_and_after_deletion() {
+    retry_operator_expiry("reopen-cleanup-failed", true).await;
+}
+
+async fn retry_operator_expiry(label: &str, fail_first: bool) {
+    let (scratch, accounts, _, clock, mut recorder) = harness(label);
     let recording = transferring(&accounts, &recorder).await;
     let delivery = Arc::new(FakeDelivery::default());
     *delivery.refuse_share.lock().unwrap() = true;
@@ -22,29 +31,48 @@ async fn retry_on_each_side_of_operator_deletion() {
     recorder.delivery = Some(Arc::<FakeDelivery>::clone(&delivery));
 
     scratch.batch("UPDATE recordings SET expires_at = 1000, deleted_by = 'operator'");
-    assert!(
-        reopen_delivery(&accounts, clock.as_ref(), &recording.id)
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
+    let retry = async |expected| {
+        let before = delivery.calls();
+        enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+        run_delivery_queue(&accounts, &recorder, delivery.as_ref()).await;
+        let queued: i64 = scratch.cell(
+            "SELECT COUNT(*) FROM delivery_queue WHERE recording_id = ?1",
+            [&recording.id],
+        );
+        assert_eq!(queued, 0);
+        assert_eq!(delivery.calls(), before);
+        assert_eq!(state_of(&accounts, &recording.id), expected);
+    };
+    if fail_first {
+        *delivery.refuse_delete.lock().unwrap() = true;
+        assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+        let error: String = scratch.cell(
+            "SELECT error FROM recordings WHERE id = ?1",
+            [&recording.id],
+        );
+        assert_eq!(error, "cleanup_failed");
+        retry(RecordingState::CleanupFailed).await;
+        *delivery.refuse_delete.lock().unwrap() = false;
+    } else {
+        assert!(
+            reopen_delivery(&accounts, clock.as_ref(), &recording.id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
+    }
     assert_eq!(sweep_recordings(&accounts, &recorder).await.deleted, 1);
-
-    let before = delivery.calls();
-    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
-    run_delivery_queue(&accounts, &recorder, delivery.as_ref()).await;
-    let queued: i64 = scratch.cell(
-        "SELECT COUNT(*) FROM delivery_queue WHERE recording_id = ?1",
-        [&recording.id],
-    );
-    assert_eq!(queued, 0);
-    assert_eq!(delivery.calls(), before);
-    assert_eq!(state_of(&accounts, &recording.id), RecordingState::Deleted);
+    retry(RecordingState::Deleted).await;
 }
 
 #[test]
 fn operator_expiry_audits_each_refusal_once() {
-    let (lines, _) = super::audit_lines("reopen_retry::retry_on_each_side_of_operator_deletion");
+    assert_refusals("reopen_retry::retry_on_each_side_of_operator_deletion");
+    assert_refusals("reopen_retry::retry_after_a_failed_sweep_and_after_deletion");
+}
+
+fn assert_refusals(child: &str) {
+    let (lines, _) = super::audit_lines(child);
     let events: Vec<_> = lines
         .iter()
         .filter_map(|line| {
@@ -165,6 +193,11 @@ async fn retry_with_other_refusals() {
     assert!(reopen().is_none());
     scratch.batch("UPDATE recordings SET state = 'failed'");
     scratch.batch(super::WITHDRAWAL);
+    assert!(reopen().is_none());
+    scratch.batch(
+        "UPDATE recordings SET state = 'cleanup_failed', error = 'cleanup_failed',
+             expires_at = 1000, deleted_by = 'operator'",
+    );
     assert!(reopen().is_none());
 }
 

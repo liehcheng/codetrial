@@ -1544,7 +1544,13 @@ stays due on every later pass.
 picked up by the next retention pass, so an outage that ends means the deletion
 finishes on its own; what it will not do is quietly stop trying.
 
-The tombstone keeps `deleted_at`, `deleted_by` and `delete_error` and gives up
+When cleanup fails on a failed Drive delivery, `error` reports the cleanup
+failure and `drive_failed_before_cleanup` preserves the earlier failure. A
+queued retry after operator expiry still logs one refusal while cleanup is
+pending and on each retry after deletion. Neither retry delivers media.
+
+The tombstone keeps `deleted_at`, `deleted_by`, `delete_error` and
+`drive_failed_before_cleanup` and gives up
 everything else: `recipient_email`, `room_name`, `gcs_object`, `drive_file_id`,
 `drive_permission_id` and `drive_permission_expires_at`. `tombstone` clears the
 deadline, while the schema's `CHECK` covers the address and the locators: an
@@ -1649,7 +1655,8 @@ failure that has no symptom until it has a bad one.
 
 So an upgrade is one-way. Schema 16 added `drive_upload_pending` and
 `drive_create_sent_at`, schema 17 only an index over the size of replay events,
-and schema 18 adds `drive_permission_expires_at`; once a build at 18 has opened
+schema 18 added `drive_permission_expires_at`, and schema 19 adds
+`drive_failed_before_cleanup`. Once a build at 19 has opened
 a database, a build from before it refuses that database, and going back means
 restoring a copy taken before the upgrade.
 
@@ -1680,6 +1687,7 @@ restoring a copy taken before the upgrade.
 | `stopped_at` | INTEGER | yes | when the provider agreed to stop; an egress id with no `stopped_at` is a job still running |
 | `deleted_at` | INTEGER | yes | when the media was deleted |
 | `delete_error` | TEXT | yes | a short machine code for a partial failure |
+| `drive_failed_before_cleanup` | INTEGER | no | 1 if cleanup replaced a failed delivery's `drive_failed` error, otherwise 0. Older cleanup failures default to 0 because their original error is unknown. |
 | `quota_exceeded` | INTEGER | no | default 0; set when the replay hit a ceiling and stopped growing |
 | `deleted_by` | TEXT | yes | `expiry`, `consent_withdrawn`, or `operator` |
 

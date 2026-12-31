@@ -438,7 +438,10 @@ pub(super) fn transition_on(
     let changed = connection.execute(
         "
         UPDATE recordings
-        SET state = ?2, error = COALESCE(?3, error), updated_at = ?4
+        SET state = ?2, error = COALESCE(?3, error), updated_at = ?4,
+            drive_failed_before_cleanup = CASE
+                WHEN ?2 = 'cleanup_failed' THEN state = 'failed' AND error IS 'drive_failed'
+                ELSE drive_failed_before_cleanup END
         WHERE id = ?1 AND state = ?5
         ",
         (recording_id, next.as_str(), error, now, current.as_str()),
