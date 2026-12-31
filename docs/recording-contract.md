@@ -728,6 +728,8 @@ parsed, and these lines belong wherever the provider's own logs belong.
 |---|---|
 | `recording_failed` | `reason`, `recovery` |
 | `recording_delivery_failed` | `step`, `error`, `reason`, `recovery` |
+| `recording_delivery_reopened` | `reason` (`drive_failed`) |
+| `recording_delivery_reopen_refused` | `reason` (`drive_failed`), `by` (`operator`), before or after the sweeper tombstones the operator-expired recording |
 | `recording_delivery_lost` | `step` |
 | `recording_ready` | |
 | `recording_deleted` | `by` |

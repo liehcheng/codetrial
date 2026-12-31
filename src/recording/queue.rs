@@ -502,7 +502,9 @@ pub fn reopen_delivery(
     clock: &dyn Clock,
     recording_id: &str,
 ) -> rusqlite::Result<Option<Recording>> {
-    accounts.with(|connection| {
+    // Keep the refusal and its cause in one transaction. An operator can
+    // otherwise expire the row between the failed update and the read.
+    let (recording, expired) = accounts.transaction(|connection| {
         let moved = connection.execute(
             &format!(
                 "
@@ -515,15 +517,36 @@ pub fn reopen_delivery(
             (recording_id, clock.now()),
         )?;
         if moved == 0 {
-            return Ok(None);
+            // The sweeper changes failed to deleted but keeps the failure and
+            // who requested deletion on the tombstone.
+            let expired: bool = connection.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM recordings
+                    WHERE id = ?1 AND error = ?2 AND deleted_by = 'operator'
+                      AND ((state = 'failed' AND expires_at IS NOT NULL)
+                           OR state = 'deleted')
+                )",
+                (recording_id, Failure::Drive.as_str()),
+                |row| row.get(0),
+            )?;
+            return Ok((None, expired));
         }
+        Ok((Some(recording_row(connection, recording_id)?), false))
+    })?;
+    if expired {
+        audit(
+            "recording_delivery_reopen_refused",
+            recording_id,
+            &[("reason", Failure::Drive.as_str()), ("by", "operator")],
+        );
+    } else if recording.is_some() {
         audit(
             "recording_delivery_reopened",
             recording_id,
             &[("reason", Failure::Drive.as_str())],
         );
-        recording_row(connection, recording_id).map(Some)
-    })
+    }
+    Ok(recording)
 }
 
 fn recipient_of(accounts: &Accounts, recording_id: &str) -> rusqlite::Result<Option<String>> {

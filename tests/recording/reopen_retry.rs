@@ -3,11 +3,58 @@
 
 use codetrial::recording::{
     Clock, DELIVERY_BACKOFF_SECONDS, DELIVERY_CLAIM_SECONDS, DeliveryOutcome, RecordingState,
-    enqueue_delivery, run_delivery_queue,
+    enqueue_delivery, reopen_delivery, run_delivery_queue, sweep_recordings,
 };
 
 use crate::failure::{FakeDelivery, exhaust, transferring};
 use crate::lifecycle::{harness, state_of};
+
+#[tokio::test]
+async fn retry_on_each_side_of_operator_deletion() {
+    let (scratch, accounts, _, clock, mut recorder) = harness("reopen-expired");
+    let recording = transferring(&accounts, &recorder).await;
+    let delivery = std::sync::Arc::new(FakeDelivery::default());
+    *delivery.refuse_share.lock().unwrap() = true;
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    exhaust(&accounts, &recorder, &delivery, &clock).await;
+    recorder.delivery = Some(delivery);
+
+    let reopen = || reopen_delivery(&accounts, clock.as_ref(), &recording.id).unwrap();
+    scratch.batch("UPDATE recordings SET expires_at = 1000, deleted_by = 'operator'");
+    assert!(reopen().is_none());
+    assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
+    assert_eq!(sweep_recordings(&accounts, &recorder).await.deleted, 1);
+    assert!(reopen().is_none());
+    assert_eq!(state_of(&accounts, &recording.id), RecordingState::Deleted);
+}
+
+#[test]
+fn operator_expiry_audits_each_refusal_once() {
+    let (lines, _) = super::audit_lines("reopen_retry::retry_on_each_side_of_operator_deletion");
+    let events: Vec<_> = lines
+        .iter()
+        .filter_map(|line| {
+            let event = line["event"].as_str()?;
+            match event {
+                "recording_delivery_reopen_refused" => {
+                    assert_eq!(line["reason"], "drive_failed");
+                    assert_eq!(line["by"], "operator");
+                }
+                "recording_deleted" | "recording_delivery_reopened" => {}
+                _ => return None,
+            }
+            Some(event)
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "recording_delivery_reopen_refused",
+            "recording_deleted",
+            "recording_delivery_reopen_refused",
+        ]
+    );
+}
 
 /// A retry whose reopening the database fails to write keeps its queue row.
 ///
@@ -85,4 +132,41 @@ async fn a_failure_that_was_not_written_is_not_counted() {
         state_of(&accounts, &recording.id),
         RecordingState::Transferring
     );
+}
+
+#[tokio::test]
+async fn retry_with_other_refusals() {
+    let (scratch, accounts, _, clock, recorder) = harness("reopen-other");
+    let recording = transferring(&accounts, &recorder).await;
+    let reopen = || reopen_delivery(&accounts, clock.as_ref(), &recording.id).unwrap();
+    scratch.batch(
+        "UPDATE recordings SET state = 'failed', error = 'egress_failed',
+             expires_at = 1000, deleted_by = 'operator'",
+    );
+    assert!(reopen().is_none());
+    scratch.batch("UPDATE recordings SET error = 'drive_failed', deleted_by = NULL");
+    assert!(reopen().is_none());
+    scratch.batch("UPDATE recordings SET expires_at = NULL");
+    assert!(reopen().is_some());
+    assert!(reopen().is_none());
+    scratch.batch("UPDATE recordings SET state = 'failed'");
+    scratch.batch(super::WITHDRAWAL);
+    assert!(reopen().is_none());
+}
+
+#[test]
+fn only_the_successful_retry_is_audited_without_operator_expiry() {
+    let (lines, _) = super::audit_lines("reopen_retry::retry_with_other_refusals");
+    let retries: Vec<_> = lines
+        .iter()
+        .filter(|line| {
+            matches!(
+                line["event"].as_str(),
+                Some("recording_delivery_reopened" | "recording_delivery_reopen_refused")
+            )
+        })
+        .collect();
+    assert_eq!(retries.len(), 1);
+    assert_eq!(retries[0]["event"], "recording_delivery_reopened");
+    assert_eq!(retries[0]["reason"], "drive_failed");
 }
