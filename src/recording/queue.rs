@@ -21,6 +21,8 @@ use super::{
     Clock, DeliveryProvider, Failure, Recorder, Recording, RecordingState, audit, deliver_recording,
 };
 
+const DROP_CLAIMED: &str = "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2";
+
 /// Three attempts, at zero, one minute and five. The first is the delivery
 /// itself; a Drive call that failed twice in six minutes is failing for a
 /// reason another minute will not fix, and the bytes are still in the staging
@@ -120,10 +122,7 @@ pub fn finish_delivery_work(
     claim: &str,
 ) -> rusqlite::Result<()> {
     accounts
-        .wrote(
-            "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
-            (recording_id, claim),
-        )
+        .wrote(DROP_CLAIMED, (recording_id, claim))
         .map(drop)
 }
 
@@ -455,10 +454,7 @@ fn fail_claimed(
     claim: &str,
 ) -> rusqlite::Result<bool> {
     accounts.transaction(|transaction| {
-        let ours = transaction.execute(
-            "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
-            (recording_id, claim),
-        )?;
+        let ours = transaction.execute(DROP_CLAIMED, (recording_id, claim))?;
         if ours == 0 {
             return Ok(false);
         }
@@ -534,10 +530,7 @@ fn reopen_with_claim(
             // Only the worker that consumed the retry can report its refusal. A
             // failed delete leaves the claim to expire without an audit.
             if let Some(claim) = claim {
-                let removed = connection.execute(
-                    "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
-                    (recording_id, claim),
-                )?;
+                let removed = connection.execute(DROP_CLAIMED, (recording_id, claim))?;
                 if removed == 0 {
                     return Ok((None, false));
                 }

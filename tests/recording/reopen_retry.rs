@@ -61,12 +61,7 @@ async fn retry_operator_expiry(label: &str, fail_first: bool) {
         retry(RecordingState::CleanupFailed).await;
         *delivery.refuse_delete.lock().unwrap() = false;
     } else {
-        assert!(
-            reopen_delivery(&accounts, clock.as_ref(), &recording.id)
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
+        retry(RecordingState::Failed).await;
     }
     assert_eq!(sweep_recordings(&accounts, &recorder).await.deleted, 1);
     retry(RecordingState::Deleted).await;

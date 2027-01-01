@@ -729,7 +729,7 @@ parsed, and these lines belong wherever the provider's own logs belong.
 | `recording_failed` | `reason`, `recovery` |
 | `recording_delivery_failed` | `step`, `error`, `reason`, `recovery` |
 | `recording_delivery_reopened` | `reason` (`drive_failed`) |
-| `recording_delivery_reopen_refused` | `reason` (`drive_failed`), `by` (`operator`), before or after the sweeper tombstones the operator-expired recording |
+| `recording_delivery_reopen_refused` | `reason` (`drive_failed`), `by` (`operator`) |
 | `recording_delivery_lost` | `step` |
 | `recording_ready` | |
 | `recording_deleted` | `by` |
@@ -1546,6 +1546,12 @@ finishes on its own; what it will not do is quietly stop trying.
 
 Cleanup writes its failure code to `delete_error`, leaving the original
 delivery failure in `error`. The status route reports `delete_error` first.
+For Drive failures after the upgrade, the worker logs a refused retry of
+an operator-expired recording before or after the sweeper tombstones it.
+On older `cleanup_failed` or `deleted` rows where cleanup overwrote
+`drive_failed`, `delete_error` is NULL and the original cause is lost.
+The worker drops those retries without an audit line.
+
 The worker consumes a refused retry in the transaction that checks its cause.
 Only after commit does it log the refusal, so a failed queue deletion cannot
 produce a second line when the claim expires.
