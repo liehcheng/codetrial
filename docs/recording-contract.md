@@ -546,8 +546,10 @@ can be raced is not a kill switch.
 
 ## Failures, and what a person does about them
 
-Every failure is a code in `recordings.error` and a recovery in
-`Failure::recovery`. "Failed" is not an instruction: a candidate whose recording
+Cleanup writes `cleanup_failed` and `tombstone_failed` to
+`recordings.delete_error`. Other failure codes go in `recordings.error`.
+`Failure::recovery` gives the recovery for each code.
+"Failed" is not an instruction: a candidate whose recording
 never produced anything can start another, and a candidate whose file exists and
 could not be delivered cannot, because telling them to retry would be telling
 them to be recorded twice.
@@ -1691,7 +1693,7 @@ restoring a copy taken before the upgrade.
 | `expires_at` | INTEGER | yes | the retention deadline |
 | `stopped_at` | INTEGER | yes | when the provider agreed to stop; an egress id with no `stopped_at` is a job still running |
 | `deleted_at` | INTEGER | yes | when the media was deleted |
-| `delete_error` | TEXT | yes | a short machine code for a partial failure |
+| `delete_error` | TEXT | yes | the cleanup failure code, retained after the sweeper tombstones the recording |
 | `quota_exceeded` | INTEGER | no | default 0; set when the replay hit a ceiling and stopped growing |
 | `deleted_by` | TEXT | yes | `expiry`, `consent_withdrawn`, or `operator` |
 
