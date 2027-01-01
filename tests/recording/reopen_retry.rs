@@ -68,8 +68,17 @@ async fn retry_operator_expiry(label: &str, fail_first: bool) {
 }
 
 #[tokio::test]
+async fn the_queue_delete_aborts() {
+    refuse_queue_delete("refusal-abort", false).await;
+}
+
+#[tokio::test]
 async fn a_refusal_waits_for_the_queue_delete() {
-    let (scratch, accounts, _, clock, recorder) = harness("refusal-delete");
+    refuse_queue_delete("refusal-delete", true).await;
+}
+
+async fn refuse_queue_delete(label: &str, reclaim: bool) {
+    let (scratch, accounts, _, clock, recorder) = harness(label);
     let recording = transferring(&accounts, &recorder).await;
     scratch.batch(
         "UPDATE recordings SET state = 'failed', error = 'drive_failed',
@@ -82,11 +91,27 @@ async fn a_refusal_waits_for_the_queue_delete() {
     run_delivery_queue(&accounts, &recorder, &delivery).await;
     let queued = || -> i64 { scratch.cell("SELECT COUNT(*) FROM delivery_queue", []) };
     assert_eq!(queued(), 1);
+    assert!(delivery.calls().is_empty());
+    if !reclaim {
+        return;
+    }
     scratch.batch("DROP TRIGGER refuse_delete");
     clock.advance(DELIVERY_CLAIM_SECONDS + 1);
     run_delivery_queue(&accounts, &recorder, &delivery).await;
     assert_eq!(queued(), 0);
     assert!(delivery.calls().is_empty());
+}
+
+#[test]
+fn an_aborted_queue_delete_logs_no_refusal() {
+    let (lines, stderr) = super::audit_lines("reopen_retry::the_queue_delete_aborts");
+    assert!(stderr.contains("queue unavailable"), "{stderr}");
+    assert!(
+        lines
+            .iter()
+            .all(|line| line["event"] != "recording_delivery_reopen_refused"),
+        "{stderr}"
+    );
 }
 
 #[test]
