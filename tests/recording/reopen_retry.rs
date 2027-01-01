@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use codetrial::recording::{
     Clock, DELIVERY_BACKOFF_SECONDS, DELIVERY_CLAIM_SECONDS, DeliveryOutcome, RecordingState,
-    enqueue_delivery, recording_summary, reopen_delivery, run_delivery_queue, sweep_recordings,
+    enqueue_delivery, recording_summary, run_delivery_queue, sweep_recordings,
 };
 
 use crate::failure::{FakeDelivery, exhaust, transferring};
@@ -241,25 +241,37 @@ async fn a_failure_that_was_not_written_is_not_counted() {
 async fn retry_with_other_refusals() {
     let (scratch, accounts, _, clock, recorder) = harness("reopen-other");
     let recording = transferring(&accounts, &recorder).await;
-    let reopen = || reopen_delivery(&accounts, clock.as_ref(), &recording.id).unwrap();
+    let delivery = FakeDelivery::default();
+    let retry = async |expected| {
+        enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+        run_delivery_queue(&accounts, &recorder, &delivery).await;
+        let queued: i64 = scratch.cell("SELECT COUNT(*) FROM delivery_queue", []);
+        assert_eq!(queued, 0);
+        assert_eq!(state_of(&accounts, &recording.id), expected);
+    };
     scratch.batch(
         "UPDATE recordings SET state = 'failed', error = 'egress_failed',
              expires_at = 1000, deleted_by = 'operator'",
     );
-    assert!(reopen().is_none());
+    retry(RecordingState::Failed).await;
     scratch.batch("UPDATE recordings SET error = 'drive_failed', deleted_by = NULL");
-    assert!(reopen().is_none());
-    scratch.batch("UPDATE recordings SET expires_at = NULL");
-    assert!(reopen().is_some());
-    assert!(reopen().is_none());
-    scratch.batch("UPDATE recordings SET state = 'failed'");
-    scratch.batch(super::WITHDRAWAL);
-    assert!(reopen().is_none());
+    retry(RecordingState::Failed).await;
     scratch.batch(
         "UPDATE recordings SET state = 'cleanup_failed', error = 'cleanup_failed',
              expires_at = 1000, deleted_by = 'operator'",
     );
-    assert!(reopen().is_none());
+    retry(RecordingState::CleanupFailed).await;
+    assert!(delivery.calls().is_empty());
+    scratch.batch(
+        "UPDATE recordings SET state = 'failed', error = 'drive_failed',
+             expires_at = NULL, deleted_by = NULL",
+    );
+    retry(RecordingState::Ready).await;
+    retry(RecordingState::Ready).await;
+    scratch
+        .batch("UPDATE recordings SET state = 'failed', error = 'drive_failed', expires_at = NULL");
+    scratch.batch(super::WITHDRAWAL);
+    retry(RecordingState::Failed).await;
 }
 
 #[test]

@@ -379,7 +379,7 @@ async fn reopen_if_asked(
         let clock = Arc::clone(&recorder.clock);
         let claim = claim.to_owned();
         on_row(accounts, &recording.id, move |accounts, id| {
-            reopen_with_claim(accounts, clock.as_ref(), id, Some(&claim))
+            reopen_delivery(accounts, clock.as_ref(), id, &claim)
         })
         .await
     };
@@ -496,21 +496,13 @@ pub fn requeue_orphaned_deliveries(accounts: &Accounts, now: i64) -> rusqlite::R
 /// Nor once a deletion has claimed it by writing its `expires_at`: that
 /// deletion is already taking the file this attempt would share.
 ///
-/// Returns the reopened row, or `None` when the guard refused, so the caller
-/// works from what the database says rather than from what it asked for.
+/// Returns the reopened row or consumes the claimed retry on refusal.
+/// A worker whose claim has been replaced leaves both rows alone.
 pub fn reopen_delivery(
     accounts: &Accounts,
     clock: &dyn Clock,
     recording_id: &str,
-) -> rusqlite::Result<Option<Recording>> {
-    reopen_with_claim(accounts, clock, recording_id, None)
-}
-
-fn reopen_with_claim(
-    accounts: &Accounts,
-    clock: &dyn Clock,
-    recording_id: &str,
-    claim: Option<&str>,
+    claim: &str,
 ) -> rusqlite::Result<Option<Recording>> {
     // Keep the refusal and its cause in one transaction. An operator can
     // otherwise expire the row between the failed update and the read.
@@ -522,18 +514,18 @@ fn reopen_with_claim(
         SET state = 'transferring', updated_at = ?2
         WHERE id = ?1 AND {REOPENABLE}
           AND {CONSENT_PRESENT}
+          AND EXISTS (SELECT 1 FROM delivery_queue
+                      WHERE recording_id = recordings.id AND claim = ?3)
         "
             ),
-            (recording_id, clock.now()),
+            (recording_id, clock.now(), claim),
         )?;
         if moved == 0 {
             // Only the worker that consumed the retry can report its refusal. A
             // failed delete leaves the claim to expire without an audit.
-            if let Some(claim) = claim {
-                let removed = connection.execute(DROP_CLAIMED, (recording_id, claim))?;
-                if removed == 0 {
-                    return Ok((None, false));
-                }
+            let removed = connection.execute(DROP_CLAIMED, (recording_id, claim))?;
+            if removed == 0 {
+                return Ok((None, false));
             }
             let expired: bool = connection.query_row(
                 "SELECT EXISTS (
