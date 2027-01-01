@@ -5,7 +5,7 @@ use std::path::Path;
 /// Bumped whenever a migration is added below. SQLite carries it in the file
 /// header, so an existing database announces which migrations it has already
 /// run instead of quietly keeping an old shape behind `IF NOT EXISTS`.
-pub const ACCOUNT_SCHEMA_VERSION: i64 = 19;
+pub const ACCOUNT_SCHEMA_VERSION: i64 = 18;
 
 /// Migrations in order, each one taking the database from index `n` to `n + 1`.
 /// Append, never edit: an entry that has already run somewhere will not run
@@ -33,7 +33,6 @@ const ACCOUNT_MIGRATIONS: &[&str] = &[
     ADD_DRIVE_DELIVERY_COLUMNS,
     INDEX_REPLAY_EVENTS_BY_SIZE,
     ADD_DRIVE_PERMISSION_EXPIRES_AT,
-    ADD_DRIVE_FAILED_BEFORE_CLEANUP,
 ];
 
 pub fn initialize_account_database(path: &Path) -> rusqlite::Result<()> {
@@ -398,13 +397,6 @@ const ADD_DRIVE_DELIVERY_COLUMNS: &str = "
 const ADD_DRIVE_PERMISSION_EXPIRES_AT: &str = "
         ALTER TABLE recordings ADD COLUMN drive_permission_expires_at INTEGER
             CHECK (drive_permission_expires_at IS NULL OR drive_permission_id IS NOT NULL);
-";
-
-/// A cleanup failure replaces the delivery error. Older rows cannot tell us
-/// which delivery failed, so only a witnessed transition sets this flag.
-const ADD_DRIVE_FAILED_BEFORE_CLEANUP: &str = "
-        ALTER TABLE recordings ADD COLUMN drive_failed_before_cleanup INTEGER NOT NULL DEFAULT 0
-            CHECK (drive_failed_before_cleanup IN (0, 1));
 ";
 
 /// Every webhook LiveKit has delivered, by its own event id.

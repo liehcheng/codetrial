@@ -60,7 +60,7 @@ pub fn recording_summary(
         connection
             .query_row(
                 "
-        SELECT id, interview_id, state, error, created_at, ready_at, expires_at,
+        SELECT id, interview_id, state, COALESCE(delete_error, error), created_at, ready_at, expires_at,
                deleted_at, quota_exceeded
         FROM recordings WHERE id = ?1 AND account_id = ?2
         ",
@@ -111,9 +111,8 @@ pub fn recording_summary(
 /// row that staged its object is due the same way, because Drive can finish an
 /// upload whose file id the row never learned, and the deletion finds that
 /// file by the recording id.
-/// A deletion of it that fails moves it to `cleanup_failed` and replaces the
-/// error that made it due, so that state is due on its own while it has no
-/// `expires_at`.
+/// A failed deletion is due on its own while it has no `expires_at`, even on
+/// older rows where the cleanup error replaced the original failure.
 ///
 /// A row waiting on a create that may still finish a file it does not name,
 /// with no staged object left to delete, is not due until that create

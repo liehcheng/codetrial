@@ -1531,8 +1531,8 @@ staged object says a delivery got as far as uploading, which may have left a
 file whose id the row never learned. That window is
 also how long an operator has to retry the delivery before the deletion pass
 takes the file, the address and the replay, and a retry that fails again starts
-it over. A `cleanup_failed` row with no `expires_at` is due at once, because the
-failed deletion replaced the error that made it due. A failed row with none of
+it over. A `cleanup_failed` row with no `expires_at` is due at once, including
+older rows where a failed deletion replaced the original error. A failed row with none of
 these, one that failed some other way before any delivery staged it, has no deadline
 at all: its staged object is the bucket's lifecycle rule to collect, which is
 why that rule is provisioned rather than optional. A deletion claims its row
@@ -1544,13 +1544,13 @@ stays due on every later pass.
 picked up by the next retention pass, so an outage that ends means the deletion
 finishes on its own; what it will not do is quietly stop trying.
 
-When cleanup fails on a failed Drive delivery, `error` reports the cleanup
-failure and `drive_failed_before_cleanup` preserves the earlier failure. A
-queued retry after operator expiry still logs one refusal while cleanup is
-pending and on each retry after deletion. Neither retry delivers media.
+Cleanup writes its failure code to `delete_error`, leaving the original
+delivery failure in `error`. The status route reports `delete_error` first.
+The worker consumes a refused retry in the transaction that checks its cause.
+Only after commit does it log the refusal, so a failed queue deletion cannot
+produce a second line when the claim expires.
 
-The tombstone keeps `deleted_at`, `deleted_by`, `delete_error` and
-`drive_failed_before_cleanup` and gives up
+The tombstone keeps `deleted_at`, `deleted_by` and `delete_error` and gives up
 everything else: `recipient_email`, `room_name`, `gcs_object`, `drive_file_id`,
 `drive_permission_id` and `drive_permission_expires_at`. `tombstone` clears the
 deadline, while the schema's `CHECK` covers the address and the locators: an
@@ -1655,8 +1655,7 @@ failure that has no symptom until it has a bad one.
 
 So an upgrade is one-way. Schema 16 added `drive_upload_pending` and
 `drive_create_sent_at`, schema 17 only an index over the size of replay events,
-schema 18 added `drive_permission_expires_at`, and schema 19 adds
-`drive_failed_before_cleanup`. Once a build at 19 has opened
+and schema 18 adds `drive_permission_expires_at`; once a build at 18 has opened
 a database, a build from before it refuses that database, and going back means
 restoring a copy taken before the upgrade.
 
@@ -1687,7 +1686,6 @@ restoring a copy taken before the upgrade.
 | `stopped_at` | INTEGER | yes | when the provider agreed to stop; an egress id with no `stopped_at` is a job still running |
 | `deleted_at` | INTEGER | yes | when the media was deleted |
 | `delete_error` | TEXT | yes | a short machine code for a partial failure |
-| `drive_failed_before_cleanup` | INTEGER | no | 1 if cleanup replaced a failed delivery's `drive_failed` error, otherwise 0. Older cleanup failures default to 0 because their original error is unknown. |
 | `quota_exceeded` | INTEGER | no | default 0; set when the replay hit a ceiling and stopped growing |
 | `deleted_by` | TEXT | yes | `expiry`, `consent_withdrawn`, or `operator` |
 

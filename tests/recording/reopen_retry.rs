@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use codetrial::recording::{
     Clock, DELIVERY_BACKOFF_SECONDS, DELIVERY_CLAIM_SECONDS, DeliveryOutcome, RecordingState,
-    enqueue_delivery, reopen_delivery, run_delivery_queue, sweep_recordings,
+    enqueue_delivery, recording_summary, reopen_delivery, run_delivery_queue, sweep_recordings,
 };
 
 use crate::failure::{FakeDelivery, exhaust, transferring};
@@ -46,11 +46,18 @@ async fn retry_operator_expiry(label: &str, fail_first: bool) {
     if fail_first {
         *delivery.refuse_delete.lock().unwrap() = true;
         assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
-        let error: String = scratch.cell(
-            "SELECT error FROM recordings WHERE id = ?1",
+        let errors: (String, Option<String>) = scratch.row(
+            "SELECT error, delete_error FROM recordings WHERE id = ?1",
             [&recording.id],
         );
-        assert_eq!(error, "cleanup_failed");
+        assert_eq!(
+            errors,
+            ("drive_failed".into(), Some("cleanup_failed".into()))
+        );
+        let summary = recording_summary(&accounts, &recording.id, recording.account_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.error.as_deref(), Some("cleanup_failed"));
         retry(RecordingState::CleanupFailed).await;
         *delivery.refuse_delete.lock().unwrap() = false;
     } else {
@@ -63,6 +70,40 @@ async fn retry_operator_expiry(label: &str, fail_first: bool) {
     }
     assert_eq!(sweep_recordings(&accounts, &recorder).await.deleted, 1);
     retry(RecordingState::Deleted).await;
+}
+
+#[tokio::test]
+async fn a_refusal_waits_for_the_queue_delete() {
+    let (scratch, accounts, _, clock, recorder) = harness("refusal-delete");
+    let recording = transferring(&accounts, &recorder).await;
+    scratch.batch(
+        "UPDATE recordings SET state = 'failed', error = 'drive_failed',
+             expires_at = 1000, deleted_by = 'operator';
+         CREATE TRIGGER refuse_delete BEFORE DELETE ON delivery_queue
+             BEGIN SELECT RAISE(ABORT, 'queue unavailable'); END;",
+    );
+    let delivery = FakeDelivery::default();
+    enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    let queued = || -> i64 { scratch.cell("SELECT COUNT(*) FROM delivery_queue", []) };
+    assert_eq!(queued(), 1);
+    scratch.batch("DROP TRIGGER refuse_delete");
+    clock.advance(DELIVERY_CLAIM_SECONDS + 1);
+    run_delivery_queue(&accounts, &recorder, &delivery).await;
+    assert_eq!(queued(), 0);
+    assert!(delivery.calls().is_empty());
+}
+
+#[test]
+fn reclaiming_a_refused_retry_audits_it_once() {
+    let (lines, _) = super::audit_lines("reopen_retry::a_refusal_waits_for_the_queue_delete");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line["event"] == "recording_delivery_reopen_refused")
+            .count(),
+        1
+    );
 }
 
 #[test]

@@ -22,7 +22,8 @@ pub struct Recording {
 }
 
 pub(super) const SELECT_RECORDING: &str = "
-        SELECT id, account_id, interview_id, room_name, egress_id, state, error, retries,
+        SELECT id, account_id, interview_id, room_name, egress_id, state,
+               COALESCE(delete_error, error), retries,
                created_at, updated_at
         FROM recordings
 ";
@@ -435,16 +436,26 @@ pub(super) fn transition_on(
 
     // Guarded on the state it was read in, so two callers racing on one
     // recording cannot both come away believing they moved it.
+    let (error, delete_error) = if next == RecordingState::CleanupFailed {
+        (None, error)
+    } else {
+        (error, None)
+    };
     let changed = connection.execute(
         "
         UPDATE recordings
         SET state = ?2, error = COALESCE(?3, error), updated_at = ?4,
-            drive_failed_before_cleanup = CASE
-                WHEN ?2 = 'cleanup_failed' THEN state = 'failed' AND error IS 'drive_failed'
-                ELSE drive_failed_before_cleanup END
+            delete_error = COALESCE(?6, delete_error)
         WHERE id = ?1 AND state = ?5
         ",
-        (recording_id, next.as_str(), error, now, current.as_str()),
+        (
+            recording_id,
+            next.as_str(),
+            error,
+            now,
+            current.as_str(),
+            delete_error,
+        ),
     )?;
     if changed > 0 {
         return Ok(Some((next, true)));

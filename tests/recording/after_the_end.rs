@@ -199,7 +199,7 @@ async fn a_delivery_out_of_attempts_is_due_a_retention_window_after_it_failed() 
 
 /// A deletion of an exhausted delivery that fails halfway is tried again.
 ///
-/// The failed attempt moves the row to `cleanup_failed` and replaces its
+/// Older builds moved the row to `cleanup_failed` and replaced its
 /// `drive_failed` error, so a clause that matched only that error stopped
 /// matching the row, and its Drive file and recipient stayed for good.
 #[tokio::test]

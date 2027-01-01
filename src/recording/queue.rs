@@ -269,9 +269,8 @@ async fn deliver_claimed(
     claim: &str,
     outcome: &mut DeliveryOutcome,
 ) -> ControlFlow<()> {
-    let ControlFlow::Continue(recording) = reopen_if_asked(accounts, recorder, recording).await
-    else {
-        return ControlFlow::Break(());
+    let Some(recording) = reopen_if_asked(accounts, recorder, recording, claim).await? else {
+        return ControlFlow::Continue(());
     };
 
     // A row that left `transferring` while it waited: a withdrawal, a kill
@@ -368,23 +367,25 @@ async fn reopen_if_asked(
     accounts: &Arc<Accounts>,
     recorder: &Recorder,
     recording: Recording,
-) -> ControlFlow<(), Recording> {
+    claim: &str,
+) -> ControlFlow<(), Option<Recording>> {
     // The operator can retry after a partial deletion or a tombstone.
     if !matches!(
         recording.state,
         RecordingState::Failed | RecordingState::CleanupFailed | RecordingState::Deleted
     ) {
-        return ControlFlow::Continue(recording);
+        return ControlFlow::Continue(Some(recording));
     }
     let reopened = {
         let clock = Arc::clone(&recorder.clock);
+        let claim = claim.to_owned();
         on_row(accounts, &recording.id, move |accounts, id| {
-            reopen_delivery(accounts, clock.as_ref(), id)
+            reopen_with_claim(accounts, clock.as_ref(), id, Some(&claim))
         })
         .await
     };
     match reopened {
-        Ok(reopened) => ControlFlow::Continue(reopened.unwrap_or(recording)),
+        Ok(reopened) => ControlFlow::Continue(reopened),
         Err(error) => {
             eprintln!("WARNING: a delivery retry could not be reopened: {error}");
             ControlFlow::Break(())
@@ -506,6 +507,15 @@ pub fn reopen_delivery(
     clock: &dyn Clock,
     recording_id: &str,
 ) -> rusqlite::Result<Option<Recording>> {
+    reopen_with_claim(accounts, clock, recording_id, None)
+}
+
+fn reopen_with_claim(
+    accounts: &Accounts,
+    clock: &dyn Clock,
+    recording_id: &str,
+    claim: Option<&str>,
+) -> rusqlite::Result<Option<Recording>> {
     // Keep the refusal and its cause in one transaction. An operator can
     // otherwise expire the row between the failed update and the read.
     let (recording, expired) = accounts.transaction(|connection| {
@@ -521,16 +531,23 @@ pub fn reopen_delivery(
             (recording_id, clock.now()),
         )?;
         if moved == 0 {
-            // A failed sweep replaces the delivery error with its own. The
-            // tombstone keeps the flag even after a later sweep succeeds.
+            // Only the worker that consumed the retry can report its refusal. A
+            // failed delete leaves the claim to expire without an audit.
+            if let Some(claim) = claim {
+                let removed = connection.execute(
+                    "DELETE FROM delivery_queue WHERE recording_id = ?1 AND claim = ?2",
+                    (recording_id, claim),
+                )?;
+                if removed == 0 {
+                    return Ok((None, false));
+                }
+            }
             let expired: bool = connection.query_row(
                 "SELECT EXISTS (
                     SELECT 1 FROM recordings
-                    WHERE id = ?1 AND deleted_by = 'operator'
-                      AND ((state = 'failed' AND expires_at IS NOT NULL AND error = ?2)
-                           OR (state = 'deleted' AND error = ?2)
-                           OR (state IN ('cleanup_failed', 'deleted')
-                               AND drive_failed_before_cleanup = 1))
+                    WHERE id = ?1 AND deleted_by = 'operator' AND error = ?2
+                      AND ((state = 'failed' AND expires_at IS NOT NULL)
+                           OR state IN ('cleanup_failed', 'deleted'))
                 )",
                 (recording_id, Failure::Drive.as_str()),
                 |row| row.get(0),

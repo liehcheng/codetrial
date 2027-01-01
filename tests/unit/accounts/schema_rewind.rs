@@ -25,11 +25,6 @@ pub(in super::super) fn rewind_to(path: &Path, version: i64) {
     // Newest first: `recordings` has foreign keys into `interviews`, so
     // dropping them the other way round would leave a table pointing at one
     // that is gone.
-    if version < 19 {
-        connection
-            .execute_batch("ALTER TABLE recordings DROP COLUMN drive_failed_before_cleanup;")
-            .unwrap();
-    }
     if version < 18 {
         connection
             .execute_batch("ALTER TABLE recordings DROP COLUMN drive_permission_expires_at;")
