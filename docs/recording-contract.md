@@ -548,11 +548,10 @@ can be raced is not a kill switch.
 
 Cleanup writes `cleanup_failed` and `tombstone_failed` to
 `recordings.delete_error`. Other failure codes go in `recordings.error`.
-`Failure::recovery` gives the recovery for each code.
-"Failed" is not an instruction: a candidate whose recording
-never produced anything can start another, and a candidate whose file exists and
-could not be delivered cannot, because telling them to retry would be telling
-them to be recorded twice.
+`Failure::recovery` gives the recovery for each code. "Failed" is not an
+instruction: a candidate whose recording never produced anything can start
+another, and a candidate whose file exists and could not be delivered cannot,
+because telling them to retry would be telling them to be recorded twice.
 
 | Code | State | Cause | Recovery |
 |---|---|---|---|
@@ -1530,17 +1529,17 @@ failure when it may have left a Drive file: its error is `drive_failed`, or it
 holds a `drive_file_id` or a `gcs_object` whatever its error. The kill switch
 replaces `drive_failed` on a delivery whose upload already left a file, and a
 staged object says a delivery got as far as uploading, which may have left a
-file whose id the row never learned. That window is
-also how long an operator has to retry the delivery before the deletion pass
-takes the file, the address and the replay, and a retry that fails again starts
-it over. A `cleanup_failed` row with no `expires_at` is due at once, including
-older rows where a failed deletion replaced the original error. A failed row with none of
-these, one that failed some other way before any delivery staged it, has no deadline
-at all: its staged object is the bucket's lifecycle rule to collect, which is
-why that rule is provisioned rather than optional. A deletion claims its row
-before it deletes anything by writing `expires_at`, now unless the row already
-had one ("The delivery queue" says why), so a row whose deletion did not finish
-stays due on every later pass.
+file whose id the row never learned. That window is also how long an operator
+has to retry the delivery before the deletion pass takes the file, the address
+and the replay, and a retry that fails again starts it over. A `cleanup_failed`
+row with no `expires_at` is due at once, including older rows where a failed
+deletion replaced the original error. A failed row with none of these, one that
+failed some other way before any delivery staged it, has no deadline at all:
+its staged object is the bucket's lifecycle rule to collect, which is why that
+rule is provisioned rather than optional. A deletion claims its row before it
+deletes anything by writing `expires_at`, now unless the row already had one
+("The delivery queue" says why), so a row whose deletion did not finish stays
+due on every later pass.
 
 `cleanup_failed` is an alert, not a state anything retries silently. It is also
 picked up by the next retention pass, so an outage that ends means the deletion
@@ -1550,13 +1549,15 @@ Cleanup writes its failure code to `delete_error`, leaving the original
 delivery failure in `error`. The status route reports `delete_error` first.
 For Drive failures after the upgrade, the worker logs a refused retry of
 an operator-expired recording before or after the sweeper tombstones it.
+Withdrawal takes precedence until the tombstone fixes the deletion reason.
 On older `cleanup_failed` or `deleted` rows where cleanup overwrote
 `drive_failed`, `delete_error` is NULL and the original cause is lost.
 The worker drops those retries without an audit line.
 
 The worker consumes a refused retry in the transaction that checks its cause.
-Only after commit does it log the refusal, so a failed queue deletion cannot
-produce a second line when the claim expires.
+It logs at most one line per retry, only after commit. A failed queue
+deletion leaves the retry for the next worker. A crash between commit and
+logging or a failed write to stderr loses the line.
 
 The tombstone keeps `deleted_at`, `deleted_by` and `delete_error` and gives up
 everything else: `recipient_email`, `room_name`, `gcs_object`, `drive_file_id`,

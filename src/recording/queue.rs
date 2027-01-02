@@ -528,12 +528,16 @@ pub fn reopen_delivery(
                 return Ok((None, false));
             }
             let expired: bool = connection.query_row(
-                "SELECT EXISTS (
+                &format!(
+                    "SELECT EXISTS (
                     SELECT 1 FROM recordings
                     WHERE id = ?1 AND deleted_by = 'operator' AND error = ?2
-                      AND ((state = 'failed' AND expires_at IS NOT NULL)
-                           OR state IN ('cleanup_failed', 'deleted'))
-                )",
+                      AND (state = 'deleted'
+                           OR ({CONSENT_PRESENT}
+                               AND (state = 'cleanup_failed'
+                                    OR (state = 'failed' AND expires_at IS NOT NULL))))
+                )"
+                ),
                 (recording_id, Failure::Drive.as_str()),
                 |row| row.get(0),
             )?;

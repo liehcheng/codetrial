@@ -16,6 +16,7 @@ pub struct Recording {
     pub egress_id: Option<String>,
     pub state: RecordingState,
     pub error: Option<String>,
+    pub delete_error: Option<String>,
     pub retries: i64,
     pub created_at: i64,
     pub updated_at: i64,
@@ -23,8 +24,7 @@ pub struct Recording {
 
 pub(super) const SELECT_RECORDING: &str = "
         SELECT id, account_id, interview_id, room_name, egress_id, state,
-               COALESCE(delete_error, error), retries,
-               created_at, updated_at
+               error, retries, created_at, updated_at, delete_error
         FROM recordings
 ";
 
@@ -138,6 +138,7 @@ pub(super) fn row_to_recording(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reco
         retries: row.get(7)?,
         created_at: row.get(8)?,
         updated_at: row.get(9)?,
+        delete_error: row.get(10)?,
     })
 }
 
@@ -427,10 +428,10 @@ pub(super) fn transition_on(
         return Ok(None);
     };
 
-    // A row already there is allowed the move and nothing moved, which is the
-    // difference a duplicate stop rides on: the second caller has nothing to
-    // tell the provider.
-    if !allowed(current, updated_at) || current == next || !current.may_become(next) {
+    // A second sweep can delete the media but fail to write the tombstone. Only
+    // a change of cleanup code warrants another alert in the same state.
+    let retry = current == next && next == RecordingState::CleanupFailed && error.is_some();
+    if !allowed(current, updated_at) || (!retry && (current == next || !current.may_become(next))) {
         return Ok(Some((current, false)));
     }
 
@@ -447,6 +448,7 @@ pub(super) fn transition_on(
         SET state = ?2, error = COALESCE(?3, error), updated_at = ?4,
             delete_error = COALESCE(?6, delete_error)
         WHERE id = ?1 AND state = ?5
+          AND (state <> ?2 OR delete_error IS NOT ?6)
         ",
         (
             recording_id,
@@ -637,7 +639,7 @@ pub(super) fn withdrawn_active(accounts: &Accounts) -> rusqlite::Result<Vec<(Rec
                        WHERE state IN {ACTIVE_STATES}
                          AND NOT {CONSENT_PRESENT}) AS recording"
             ))?
-            .query_map([], |row| Ok((row_to_recording(row)?, row.get(10)?)))?
+            .query_map([], |row| Ok((row_to_recording(row)?, row.get(11)?)))?
             .collect()
     })
 }

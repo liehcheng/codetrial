@@ -57,9 +57,19 @@ async fn retry_operator_expiry(label: &str, fail_first: bool) {
         let summary = recording_summary(&accounts, &recording.id, recording.account_id)
             .unwrap()
             .unwrap();
-        assert_eq!(summary.error.as_deref(), Some("cleanup_failed"));
+        assert_eq!(summary.error.as_deref(), Some("drive_failed"));
+        assert_eq!(summary.delete_error.as_deref(), Some("cleanup_failed"));
         retry(RecordingState::CleanupFailed).await;
         *delivery.refuse_delete.lock().unwrap() = false;
+        scratch.batch(
+            "CREATE TRIGGER refuse_tombstone BEFORE UPDATE OF state ON recordings
+             WHEN NEW.state = 'deleted' BEGIN SELECT RAISE(ABORT, 'unavailable'); END",
+        );
+        assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+        let row = super::recorded(&accounts, &recording.id);
+        assert_eq!(row.error.as_deref(), Some("drive_failed"));
+        assert_eq!(row.delete_error.as_deref(), Some("tombstone_failed"));
+        scratch.batch("DROP TRIGGER refuse_tombstone");
     } else {
         retry(RecordingState::Failed).await;
     }
@@ -128,12 +138,21 @@ fn reclaiming_a_refused_retry_audits_it_once() {
 
 #[test]
 fn operator_expiry_audits_each_refusal_once() {
-    assert_refusals("reopen_retry::retry_on_each_side_of_operator_deletion");
-    assert_refusals("reopen_retry::retry_after_a_failed_sweep_and_after_deletion");
+    assert_refusals("reopen_retry::retry_on_each_side_of_operator_deletion", &[]);
+    assert_refusals(
+        "reopen_retry::retry_after_a_failed_sweep_and_after_deletion",
+        &["cleanup_failed", "tombstone_failed"],
+    );
 }
 
-fn assert_refusals(child: &str) {
+fn assert_refusals(child: &str, failures: &[&str]) {
     let (lines, _) = super::audit_lines(child);
+    let cleanup: Vec<_> = lines
+        .iter()
+        .filter(|line| line["event"] == "recording_cleanup_failed")
+        .map(|line| line["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(cleanup, failures);
     let events: Vec<_> = lines
         .iter()
         .filter_map(|line| {
@@ -268,10 +287,14 @@ async fn retry_with_other_refusals() {
     );
     retry(RecordingState::Ready).await;
     retry(RecordingState::Ready).await;
-    scratch
-        .batch("UPDATE recordings SET state = 'failed', error = 'drive_failed', expires_at = NULL");
+    scratch.batch(
+        "UPDATE recordings SET state = 'failed', error = 'drive_failed',
+             expires_at = 1000, deleted_by = 'operator'",
+    );
     scratch.batch(super::WITHDRAWAL);
     retry(RecordingState::Failed).await;
+    scratch.batch("UPDATE recordings SET state = 'cleanup_failed'");
+    retry(RecordingState::CleanupFailed).await;
 }
 
 #[test]

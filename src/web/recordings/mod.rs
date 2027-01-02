@@ -220,6 +220,15 @@ fn start_refusal_response(refusal: crate::recording::StartRefusal) -> Response {
     }
 }
 
+fn status_failure(
+    delete_error: Option<&str>,
+    error: Option<&str>,
+) -> Option<crate::recording::Failure> {
+    delete_error
+        .or(error)
+        .and_then(crate::recording::Failure::parse)
+}
+
 /// What happened to this interview's recording.
 ///
 /// Ids and states only. The staged object, the Drive file and the permission
@@ -256,10 +265,10 @@ pub(crate) async fn recording_status_handler(
             // client. The column is written by this crate today, and a status
             // route that echoed whatever was in it is one refactor away from
             // handing back a provider's error body.
-            let failure = recording
-                .error
-                .as_deref()
-                .and_then(crate::recording::Failure::parse);
+            let failure = status_failure(
+                recording.delete_error.as_deref(),
+                recording.error.as_deref(),
+            );
             json_response(
                 StatusCode::OK,
                 json!({
@@ -388,10 +397,7 @@ pub(crate) async fn list_recordings_handler(
                     "recordingId": recording.id,
                     "interviewId": recording.interview_id,
                     "state": recording.state.as_str(),
-                    "error": recording
-                        .error
-                        .as_deref()
-                        .and_then(crate::recording::Failure::parse)
+                    "error": status_failure(recording.delete_error.as_deref(), recording.error.as_deref())
                         .map(crate::recording::Failure::as_str),
                     "createdAt": recording.created_at,
                 }))
@@ -458,10 +464,7 @@ pub(crate) async fn recording_handler(
         Err(refused) => return refused,
     };
 
-    let failure = summary
-        .error
-        .as_deref()
-        .and_then(crate::recording::Failure::parse);
+    let failure = status_failure(summary.delete_error.as_deref(), summary.error.as_deref());
     json_response(
         StatusCode::OK,
         json!({

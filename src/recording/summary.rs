@@ -44,6 +44,7 @@ pub struct RecordingSummary {
     pub interview_id: String,
     pub state: RecordingState,
     pub error: Option<String>,
+    pub delete_error: Option<String>,
     pub created_at: i64,
     pub ready_at: Option<i64>,
     pub expires_at: Option<i64>,
@@ -60,8 +61,8 @@ pub fn recording_summary(
         connection
             .query_row(
                 "
-        SELECT id, interview_id, state, COALESCE(delete_error, error), created_at, ready_at, expires_at,
-               deleted_at, quota_exceeded
+        SELECT id, interview_id, state, error, created_at, ready_at, expires_at,
+               deleted_at, quota_exceeded, delete_error
         FROM recordings WHERE id = ?1 AND account_id = ?2
         ",
                 (recording_id, account_id),
@@ -72,6 +73,7 @@ pub fn recording_summary(
                         interview_id: row.get(1)?,
                         state: RecordingState::parse(&state).unwrap_or(RecordingState::Failed),
                         error: row.get(3)?,
+                        delete_error: row.get(9)?,
                         created_at: row.get(4)?,
                         ready_at: row.get(5)?,
                         expires_at: row.get(6)?,
