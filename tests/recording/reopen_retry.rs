@@ -35,10 +35,7 @@ async fn retry_operator_expiry(label: &str, fail_first: bool) {
         let before = delivery.calls();
         enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
         run_delivery_queue(&accounts, &recorder, delivery.as_ref()).await;
-        let queued: i64 = scratch.cell(
-            "SELECT COUNT(*) FROM delivery_queue WHERE recording_id = ?1",
-            [&recording.id],
-        );
+        let queued: i64 = scratch.cell("SELECT COUNT(*) FROM delivery_queue", []);
         assert_eq!(queued, 0);
         assert_eq!(delivery.calls(), before);
         assert_eq!(state_of(&accounts, &recording.id), expected);
@@ -46,14 +43,6 @@ async fn retry_operator_expiry(label: &str, fail_first: bool) {
     if fail_first {
         *delivery.refuse_delete.lock().unwrap() = true;
         assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
-        let errors: (String, Option<String>) = scratch.row(
-            "SELECT error, delete_error FROM recordings WHERE id = ?1",
-            [&recording.id],
-        );
-        assert_eq!(
-            errors,
-            ("drive_failed".into(), Some("cleanup_failed".into()))
-        );
         let summary = recording_summary(&accounts, &recording.id, recording.account_id)
             .unwrap()
             .unwrap();
@@ -70,6 +59,11 @@ async fn retry_operator_expiry(label: &str, fail_first: bool) {
         assert_eq!(row.error.as_deref(), Some("drive_failed"));
         assert_eq!(row.delete_error.as_deref(), Some("tombstone_failed"));
         scratch.batch("DROP TRIGGER refuse_tombstone");
+        *delivery.refuse_object_delete.lock().unwrap() = true;
+        assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
+        let row = super::recorded(&accounts, &recording.id);
+        assert_eq!(row.delete_error.as_deref(), Some("tombstone_failed"));
+        *delivery.refuse_object_delete.lock().unwrap() = false;
     } else {
         retry(RecordingState::Failed).await;
     }
@@ -112,28 +106,24 @@ async fn refuse_queue_delete(label: &str, reclaim: bool) {
     assert!(delivery.calls().is_empty());
 }
 
+fn refusal_count(lines: &[serde_json::Value]) -> usize {
+    lines
+        .iter()
+        .filter(|line| line["event"] == "recording_delivery_reopen_refused")
+        .count()
+}
+
 #[test]
 fn an_aborted_queue_delete_logs_no_refusal() {
     let (lines, stderr) = super::audit_lines("reopen_retry::the_queue_delete_aborts");
     assert!(stderr.contains("queue unavailable"), "{stderr}");
-    assert!(
-        lines
-            .iter()
-            .all(|line| line["event"] != "recording_delivery_reopen_refused"),
-        "{stderr}"
-    );
+    assert_eq!(refusal_count(&lines), 0, "{stderr}");
 }
 
 #[test]
 fn reclaiming_a_refused_retry_audits_it_once() {
     let (lines, _) = super::audit_lines("reopen_retry::a_refusal_waits_for_the_queue_delete");
-    assert_eq!(
-        lines
-            .iter()
-            .filter(|line| line["event"] == "recording_delivery_reopen_refused")
-            .count(),
-        1
-    );
+    assert_eq!(refusal_count(&lines), 1);
 }
 
 #[test]

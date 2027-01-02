@@ -4,7 +4,7 @@ use rusqlite::OptionalExtension;
 
 use crate::accounts::{Accounts, blocking};
 
-use super::{Clock, RecordingState};
+use super::{Clock, Failure, RecordingState};
 
 /// A recording, as the routes and the sweeper read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,9 +428,11 @@ pub(super) fn transition_on(
         return Ok(None);
     };
 
-    // A second sweep can delete the media but fail to write the tombstone. Only
-    // a change of cleanup code warrants another alert in the same state.
-    let retry = current == next && next == RecordingState::CleanupFailed && error.is_some();
+    // Once the media is gone, a failed retry on the derived object path cannot
+    // make it need deletion again.
+    let retry = current == next
+        && next == RecordingState::CleanupFailed
+        && error == Some(Failure::Tombstone.as_str());
     if !allowed(current, updated_at) || (!retry && (current == next || !current.may_become(next))) {
         return Ok(Some((current, false)));
     }

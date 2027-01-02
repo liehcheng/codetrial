@@ -1345,7 +1345,7 @@ mod failure {
         pub(crate) on_extend: Mutex<Option<Hook>>,
         pub(crate) refuse_delete: Mutex<bool>,
         refuse_revoke: Mutex<bool>,
-        refuse_object_delete: Mutex<bool>,
+        pub(crate) refuse_object_delete: Mutex<bool>,
         pub(crate) drive_holds: Mutex<Option<Result<String, String>>>,
         pub(crate) on_create_file: Mutex<Option<Hook>>,
         pub(crate) on_transfer: Mutex<Option<TransferHook>>,
