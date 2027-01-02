@@ -1713,6 +1713,17 @@ async fn history_lists_own_recordings_only() {
         );
     }
 
+    run(
+        &path,
+        "UPDATE recordings SET state = 'cleanup_failed', error = 'drive_failed',
+             delete_error = 'cleanup_failed' WHERE id = 'rec-mine'",
+        [],
+    );
+    let detail = get(&client, &format!("{base}/api/recordings/rec-mine"), &cookie).await;
+    let detail = detail.json::<Value>().await.unwrap();
+    assert_eq!(detail["error"], "cleanup_failed");
+    assert_eq!(detail["recovery"], "delete_by_hand");
+
     server.shutdown().await;
     remove_database(path).await;
 }

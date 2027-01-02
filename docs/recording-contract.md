@@ -746,9 +746,9 @@ Every line that reports a state change is written after that change and only by
 the caller that made it. Two sweepers can read the same row, and one of them
 moved nothing.
 
-`recording_cleanup_failed` is the one an operator has to act on: it names
-`action: delete_by_hand`, because nothing automatic is going to fix a file that
-would not delete.
+`recording_cleanup_failed` names the action for the operator. If the media
+could not be deleted, the action is `delete_by_hand`. If the media is gone
+but the tombstone could not be written, it is `clear_the_row_by_hand`.
 
 ## The replay
 
