@@ -268,10 +268,18 @@ async fn a_delivery_killed_after_its_upload_is_due_a_retention_window_later() {
 
 #[tokio::test]
 async fn a_superseded_claim_cannot_reopen_a_delivery() {
-    let (scratch, accounts, _, clock, recorder) = harness("reopen-stale");
+    check_claim("reopen-stale", false).await;
+    check_claim("refuse-stale", true).await;
+}
+
+async fn check_claim(label: &str, expired: bool) {
+    let (scratch, accounts, _, clock, recorder) = harness(label);
     let recording = transferring(&accounts, &recorder).await;
     scratch.batch("UPDATE recordings SET state = 'failed', error = 'drive_failed'");
     enqueue_delivery(&accounts, &recording.id, clock.now()).unwrap();
+    if expired {
+        scratch.batch("UPDATE recordings SET expires_at = 1000, deleted_by = 'operator'");
+    }
     let claim = || claim_delivery(&accounts, clock.now()).unwrap().unwrap().1;
     let stale = claim();
     clock.advance(codetrial::recording::DELIVERY_CLAIM_SECONDS + 1);
@@ -282,7 +290,7 @@ async fn a_superseded_claim_cannot_reopen_a_delivery() {
     assert_eq!(state_of(&accounts, &recording.id), RecordingState::Failed);
     let owner: String = scratch.cell("SELECT claim FROM delivery_queue", []);
     assert_eq!(owner, current);
-    assert!(reopen(&current).is_some());
+    assert_eq!(reopen(&current).is_none(), expired);
 }
 
 /// A retention pass that read a row as due leaves it alone once a retry has

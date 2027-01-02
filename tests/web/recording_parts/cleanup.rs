@@ -9,10 +9,23 @@ async fn cleanup_recovery_takes_priority_over_delivery() {
              expires_at = 99999999999 WHERE id = 'rec-mine'",
         [],
     );
-    let detail = get(&client, &format!("{base}/api/recordings/rec-mine"), &cookie).await;
-    let detail = detail.json::<Value>().await.unwrap();
-    assert_eq!(detail["error"], "cleanup_failed");
-    assert_eq!(detail["recovery"], "delete_by_hand");
+    let read = async |route: String| {
+        get(&client, &format!("{base}/api/{route}"), &cookie)
+            .await
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    for route in [
+        "recordings/rec-mine".to_owned(),
+        format!("interviews/{interview}/recording"),
+    ] {
+        let body = read(route).await;
+        assert_eq!(body["error"], "cleanup_failed");
+        assert_eq!(body["recovery"], "delete_by_hand");
+    }
+    let list = read("recordings".to_owned()).await;
+    assert_eq!(list["recordings"][0]["error"], "cleanup_failed");
     server.shutdown().await;
     remove_database(path).await;
 }

@@ -58,6 +58,7 @@ async fn retry_operator_expiry(label: &str, fail_first: bool) {
         let row = super::recorded(&accounts, &recording.id);
         assert_eq!(row.error.as_deref(), Some("drive_failed"));
         assert_eq!(row.delete_error.as_deref(), Some("tombstone_failed"));
+        assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
         scratch.batch("DROP TRIGGER refuse_tombstone");
         *delivery.refuse_object_delete.lock().unwrap() = true;
         assert_eq!(sweep_recordings(&accounts, &recorder).await.failed, 1);
@@ -106,24 +107,23 @@ async fn refuse_queue_delete(label: &str, reclaim: bool) {
     assert!(delivery.calls().is_empty());
 }
 
-fn refusal_count(lines: &[serde_json::Value]) -> usize {
-    lines
-        .iter()
-        .filter(|line| line["event"] == "recording_delivery_reopen_refused")
-        .count()
-}
-
 #[test]
-fn an_aborted_queue_delete_logs_no_refusal() {
-    let (lines, stderr) = super::audit_lines("reopen_retry::the_queue_delete_aborts");
-    assert!(stderr.contains("queue unavailable"), "{stderr}");
-    assert_eq!(refusal_count(&lines), 0, "{stderr}");
-}
-
-#[test]
-fn reclaiming_a_refused_retry_audits_it_once() {
-    let (lines, _) = super::audit_lines("reopen_retry::a_refusal_waits_for_the_queue_delete");
-    assert_eq!(refusal_count(&lines), 1);
+fn only_a_committed_refusal_by_the_current_worker_is_audited() {
+    for (child, expected) in [
+        ("reopen_retry::the_queue_delete_aborts", 0),
+        ("reopen_retry::a_refusal_waits_for_the_queue_delete", 1),
+        ("a_superseded_claim_cannot_reopen_a_delivery", 1),
+    ] {
+        let (lines, stderr) = super::audit_lines(child);
+        if expected == 0 {
+            assert!(stderr.contains("queue unavailable"), "{stderr}");
+        }
+        let count = lines
+            .iter()
+            .filter(|line| line["event"] == "recording_delivery_reopen_refused")
+            .count();
+        assert_eq!(count, expected, "{child}: {stderr}");
+    }
 }
 
 #[test]
@@ -143,6 +143,7 @@ fn assert_refusals(child: &str, failures: &[&str]) {
         .map(|line| line["reason"].as_str().unwrap())
         .collect();
     assert_eq!(cleanup, failures);
+    let refused = "recording_delivery_reopen_refused";
     let events: Vec<_> = lines
         .iter()
         .filter_map(|line| {
@@ -158,14 +159,7 @@ fn assert_refusals(child: &str, failures: &[&str]) {
             Some(event)
         })
         .collect();
-    assert_eq!(
-        events,
-        [
-            "recording_delivery_reopen_refused",
-            "recording_deleted",
-            "recording_delivery_reopen_refused",
-        ]
-    );
+    assert_eq!(events, [refused, "recording_deleted", refused]);
 }
 
 /// A retry whose reopening the database fails to write keeps its queue row.

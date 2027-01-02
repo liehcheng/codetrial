@@ -387,7 +387,7 @@ Events this pipeline reacts to: `egress_started`, `egress_updated`,
 
 Eight states. `RecordingState::may_become` in `src/recording/provider.rs` is
 the only implementation of this table, and any transition absent from both is a
-bug, with the one exception given after it.
+bug, with two exceptions given after it.
 
 | From | May become | Because |
 |---|---|---|
@@ -404,11 +404,15 @@ Every state may become itself. A duplicate webhook and a stop asked for twice
 both request a transition that has already happened, and the answer to that is a
 no-op rather than a refusal.
 
-The exception: the delivery queue moves a `failed` recording whose reason is
+First, the delivery queue moves a `failed` recording whose reason is
 `drive_failed` back to `transferring` when it claims a retry. That move is
 guarded in the queue's own statement and kept out of this table on purpose,
 because a table entry would make every failure reopenable ("The delivery queue"
 gives the guard).
+
+Second, a `cleanup_failed` row can stay in that state but advance to
+`tombstone_failed` in `delete_error`. This counts as a move and emits
+`recording_cleanup_failed` once, even if later sweeps fail again.
 
 `starting` is written before the provider request and the egress id is
 written after it. That order is the whole point: the other one loses a recording
@@ -546,12 +550,12 @@ can be raced is not a kill switch.
 
 ## Failures, and what a person does about them
 
-Cleanup writes `cleanup_failed` and `tombstone_failed` to
-`recordings.delete_error`. Other failure codes go in `recordings.error`.
-`Failure::recovery` gives the recovery for each code. "Failed" is not an
-instruction: a candidate whose recording never produced anything can start
-another, and a candidate whose file exists and could not be delivered cannot,
-because telling them to retry would be telling them to be recorded twice.
+Every failure is a code in `recordings.error` (cleanup uses
+`recordings.delete_error`) and a recovery in
+`Failure::recovery`. "Failed" is not an instruction: a candidate whose recording
+never produced anything can start another, and a candidate whose file exists and
+could not be delivered cannot, because telling them to retry would be telling
+them to be recorded twice.
 
 | Code | State | Cause | Recovery |
 |---|---|---|---|
@@ -562,7 +566,7 @@ because telling them to retry would be telling them to be recorded twice.
 | `egress_aborted` | `failed` | the provider abandoned the job | `start_again` |
 | `egress_limit_reached` | `failed` | the project ran out of its allowance | `wait_for_operator` |
 | `tombstone_failed` | `cleanup_failed` | the media was deleted and the row could not be updated | `clear_the_row_by_hand` |
-| `drive_failed` | `transferring`, `failed` | the media exists and could not be delivered | `retry_delivery` |
+| `drive_failed` | `transferring`, `failed`, `cleanup_failed`, `deleted` | delivery failed before cleanup | `retry_delivery` |
 | `consent_withdrawn` | `failed` | consent was taken back | `none` |
 | `kill_switch` | `failed` | an operator turned recording off | `wait_for_operator` |
 | `cleanup_failed` | `cleanup_failed` | the media outlived the attempt to delete it | `delete_by_hand` |
@@ -1529,17 +1533,17 @@ failure when it may have left a Drive file: its error is `drive_failed`, or it
 holds a `drive_file_id` or a `gcs_object` whatever its error. The kill switch
 replaces `drive_failed` on a delivery whose upload already left a file, and a
 staged object says a delivery got as far as uploading, which may have left a
-file whose id the row never learned. That window is also how long an operator
-has to retry the delivery before the deletion pass takes the file, the address
-and the replay, and a retry that fails again starts it over. A `cleanup_failed`
-row with no `expires_at` is due at once, including older rows where a failed
-deletion replaced the original error. A failed row with none of these, one that
-failed some other way before any delivery staged it, has no deadline at all:
-its staged object is the bucket's lifecycle rule to collect, which is why that
-rule is provisioned rather than optional. A deletion claims its row before it
-deletes anything by writing `expires_at`, now unless the row already had one
-("The delivery queue" says why), so a row whose deletion did not finish stays
-due on every later pass.
+file whose id the row never learned. That window is
+also how long an operator has to retry the delivery before the deletion pass
+takes the file, the address and the replay, and a retry that fails again starts
+it over. A `cleanup_failed` row with no `expires_at` is due at once, because the
+failed deletion may have overwritten the original error. A failed row with none of
+these, one that failed some other way before any delivery staged it, has no deadline
+at all: its staged object is the bucket's lifecycle rule to collect, which is
+why that rule is provisioned rather than optional. A deletion claims its row
+before it deletes anything by writing `expires_at`, now unless the row already
+had one ("The delivery queue" says why), so a row whose deletion did not finish
+stays due on every later pass.
 
 `cleanup_failed` is an alert, not a state anything retries silently. It is also
 picked up by the next retention pass, so an outage that ends means the deletion
